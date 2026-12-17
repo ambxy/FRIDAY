@@ -7,7 +7,8 @@ import sys
 from typing import Optional
 
 from .config import Config
-from .orchestrator import FRIDAYOrchestrator
+from .orchestrator import FRIDAYOrchestrator, StepVerification
+
 
 def _get_version():
     from . import __version__
@@ -20,7 +21,7 @@ def build_parser() -> argparse.ArgumentParser:
         description="FRIDAY — local AI assistant orchestrator",
     )
     parser.add_argument("prompt", nargs="?", help="Task prompt to compile and optionally execute")
-    parser.add_argument("--version", action="version", version=f"friday {__version__}")
+    parser.add_argument("--version", action="version", version=f"friday {_get_version()}")
     parser.add_argument("--config", help="Path to friday_config.toml")
     parser.add_argument("--provider", help="LLM provider: ollama|openai|openrouter")
     parser.add_argument("--model", help="Model name override")
@@ -70,6 +71,7 @@ def print_result(result, as_json: bool = False) -> None:
             "success": result.success,
             "summary": result.summary,
             "memory_hits": result.memory_hits,
+            "verify": result.step_verifications,
         }
         print(json.dumps(payload, indent=2))
         return
@@ -117,18 +119,42 @@ def print_result(result, as_json: bool = False) -> None:
         print()
         print("Results")
         print("-" * 60)
-        for r in result.step_results:
+        for i, r in enumerate(result.step_results):
             status = "OK" if r.success else f"FAIL ({r.returncode})"
             print(f"[{status}] {r.command}")
             if r.stdout.strip():
                 print(r.stdout.rstrip())
             if r.stderr.strip():
                 print(r.stderr.rstrip(), file=sys.stderr)
+            if i < len(result.step_verifications) and result.step_verifications[i]:
+                v = result.step_verifications[i]
+                _print_verification(r, v)
 
     print()
     print("Summary")
     print("-" * 60)
     print(result.summary)
+
+
+def _print_verification(result, v: StepVerification) -> None:
+    """Print verification details for a step result."""
+    if v.check_type == "returncode":
+        actual = f"returncode={result.returncode}"
+        expected = f"returncode={v.pattern}"
+        if actual == expected:
+            print(f"    verify: PASS ({v.description})")
+        else:
+            print(f"    verify: FAIL ({v.description}) — expected {expected}, got {actual}")
+    elif v.check_type == "stdout_contains":
+        matched = v.pattern in result.stdout
+        status = "PASS" if matched else "FAIL"
+        print(f"    verify: {status} ({v.description}) — pattern '{v.pattern}' in stdout")
+    elif v.check_type == "stderr_contains":
+        matched = v.pattern in result.stderr
+        status = "PASS" if matched else "FAIL"
+        print(f"    verify: {status} ({v.description}) — pattern '{v.pattern}' in stderr")
+    else:
+        print(f"    verify: ({v.description})")
 
 
 def run_once(orch: FRIDAYOrchestrator, prompt: str, args) -> int:
@@ -183,8 +209,12 @@ def main(argv: Optional[list] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
-    config = Config(config_path=args.config)
-    orch = FRIDAYOrchestrator(config=config, auto_approve=args.yes)
+    try:
+        config = Config(config_path=args.config)
+        orch = FRIDAYOrchestrator(config=config, auto_approve=args.yes)
+    except Exception as e:
+        print(f"Error initializing FRIDAY: {e}", file=sys.stderr)
+        return 1
 
     if args.list_adapters:
         for line in orch.list_adapters():

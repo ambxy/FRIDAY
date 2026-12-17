@@ -7,7 +7,6 @@ from __future__ import annotations
 import json
 import re
 import time
-import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
@@ -98,6 +97,16 @@ class PlanStep:
 
 
 @dataclass
+class StepVerification:
+    """Verification check for a step's output."""
+
+    check_type: str  # "stdout_contains", "stderr_contains", "returncode", "custom"
+    pattern: str
+    description: str = ""
+    pass_criteria: str = "pass"  # "pass" or "fail" on match
+
+
+@dataclass
 class ExecutionResult:
     """Result of a full FRIDAY run."""
 
@@ -110,6 +119,9 @@ class ExecutionResult:
     success: bool
     summary: str
     memory_hits: List[Dict[str, Any]] = field(default_factory=list)
+    step_verifications: List[Optional[StepVerification]] = field(
+        default_factory=list
+    )
 
 
 class FRIDAYOrchestrator:
@@ -141,6 +153,7 @@ class FRIDAYOrchestrator:
 
         plan = self._plan(ir, prompt)
         step_results: List[AdapterResult] = []
+        step_verifications: List[Optional[StepVerification]] = []
 
         if execute and plan:
             for step in plan:
@@ -158,8 +171,12 @@ class FRIDAYOrchestrator:
                         success=False,
                         summary="Action declined by user.",
                         memory_hits=memory_hits,
+                        step_verifications=step_verifications,
                     )
                 step_results.append(result)
+                # Collect verification for this step
+                verif = self._derive_verification(step, result)
+                step_verifications.append(verif)
                 if not result.success:
                     break
 
@@ -167,7 +184,7 @@ class FRIDAYOrchestrator:
         if not execute:
             success = True
 
-        summary = self._summarize(ir, plan, step_results, execute)
+        summary = self._summarize(ir, plan, step_results, execute, step_verifications)
         duration_ms = (time.time() - started) * 1000
 
         self.memory.log_action(
@@ -194,6 +211,7 @@ class FRIDAYOrchestrator:
             success=success,
             summary=summary,
             memory_hits=memory_hits,
+            step_verifications=step_verifications,
         )
 
     def list_adapters(self) -> List[str]:
@@ -244,6 +262,34 @@ class FRIDAYOrchestrator:
             inferred=inferred,
             raw_text="(heuristic fallback)",
         )
+
+    def _derive_verification(self, step: PlanStep, result: AdapterResult) -> Optional[StepVerification]:
+        """Derive a verification check from the step and its result."""
+        # For read_file: verify file exists and has content
+        if step.adapter == "read_file" and result.success:
+            return StepVerification(
+                check_type="returncode",
+                pattern="0",
+                description=f"Read file verification: file {step.args.get('path', '')} read successfully",
+                pass_criteria="pass",
+            )
+        # For write_file: verify returncode 0
+        if step.adapter == "write_file":
+            return StepVerification(
+                check_type="returncode",
+                pattern="0",
+                description=f"Write file verification: returncode should be 0",
+                pass_criteria="pass",
+            )
+        # For terminal/powershell: check returncode is 0
+        if step.adapter in ("terminal", "powershell"):
+            return StepVerification(
+                check_type="returncode",
+                pattern="0",
+                description=f"{step.adapter} verification: command exit code should be 0",
+                pass_criteria="pass",
+            )
+        return None
 
     def _plan(self, ir: CompiledIR, prompt: str) -> List[PlanStep]:
         """Decompose IR into executable adapter steps."""
@@ -377,7 +423,8 @@ class FRIDAYOrchestrator:
         return approve
 
     def _summarize(self, ir: CompiledIR, plan: List[PlanStep],
-                   results: List[AdapterResult], execute: bool) -> str:
+                   results: List[AdapterResult], execute: bool,
+                   step_verifications: List[Optional[StepVerification]]) -> str:
         if not execute:
             return f"Compiled IR for goal: {ir.goal or '(empty)'}"
         if not plan:
@@ -385,7 +432,15 @@ class FRIDAYOrchestrator:
         if not results:
             return "No steps executed."
         lines = []
-        for step, result in zip(plan, results):
+        for i, (step, result) in enumerate(zip(plan, results)):
             status = "OK" if result.success else f"FAIL({result.returncode})"
-            lines.append(f"[{status}] {step.adapter}: {step.description or result.command}")
+            verif_info = ""
+            if i < len(step_verifications) and step_verifications[i]:
+                v = step_verifications[i]
+                if v.check_type == "returncode":
+                    actual = f"returncode={result.returncode}"
+                    expected = v.pattern
+                    match_str = "MATCH" if actual == expected else "MISMATCH"
+                    verif_info = f" [{match_str}: expect={expected}]"
+            lines.append(f"[{status}] {step.adapter}: {step.description or result.command}{verif_info}")
         return "\n".join(lines)

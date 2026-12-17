@@ -7,6 +7,7 @@ import os
 import sys
 import importlib.util
 import subprocess
+import shlex
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Callable
 from dataclasses import dataclass
@@ -175,9 +176,10 @@ class AdapterRegistry:
                 return None
 
         try:
+            # Use shlex.split for proper command parsing
+            cmd_parts = shlex.split(command)
             result = subprocess.run(
-                command,
-                shell=True,
+                cmd_parts,
                 capture_output=True,
                 text=True,
                 timeout=300,
