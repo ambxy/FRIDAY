@@ -1,0 +1,36 @@
+# FRIDAY Configuration File
+# Copy or edit this file. FRIDAY also checks ~/.config/friday/friday_config.toml
+
+[daemon]
+# Windows named pipe or Unix socket for optional JARVIS daemon
+pipe_address = "\\\\.\\pipe\\jarvis"
+fallback_to_sqlite = true
+
+[ollama]
+model = "gemma4:e4b"
+endpoint = "http://localhost:11434"
+timeout = 30
+
+[providers.openai]
+endpoint = "https://api.openai.com/v1"
+api_key = ""
+model = "gpt-4o-mini"
+
+[providers.openrouter]
+endpoint = "https://openrouter.ai/api/v1"
+api_key = ""
+model = "openrouter/auto"
+
+[memory]
+vector_store = "chromadb"
+embedding_model = "all-MiniLM-L6-v2"
+path = ""  # empty = ~/.config/friday/memory
+
+[approval]
+# always = prompt for every side effect
+# prompt = same as always
+# never  = auto-approve (dangerous; for trusted automation only)
+default_policy = "always"
+
+[adapters]
+paths = ["./adapters"]

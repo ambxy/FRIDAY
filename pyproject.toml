@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "friday-orchestrator"
+version = "0.1.0"
+description = "FRIDAY — local AI assistant orchestrator with tool adapters, memory, and multi-provider LLM support"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "Amber" }]
+keywords = ["ai", "assistant", "orchestrator", "local-llm", "ollama"]
+dependencies = []
+
+[project.optional-dependencies]
+cli = []
+memory = ["chromadb>=0.4.0"]
+dev = ["pytest>=7.0"]
+all = ["chromadb>=0.4.0", "pytest>=7.0"]
+
+[project.scripts]
+friday = "friday.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["friday*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
