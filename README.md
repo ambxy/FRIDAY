@@ -23,6 +23,9 @@ pip install -e ".[dev]"
 # Optional: vector memory
 pip install -e ".[memory]"
 
+# Optional: Windows named pipe support for JARVIS daemon IPC
+pip install -e ".[win32]"
+
 # Optional: local LLM
 # Install Ollama, then: ollama pull gemma2:2b   (or your preferred model)
 
@@ -38,7 +41,7 @@ friday --list-adapters
 # Memory / audit stats
 friday --stats
 
-# Continuous mode
+# Continuous mode (FRIDAY reads prompts from stdin)
 friday --daemon
 ```
 
@@ -75,6 +78,25 @@ def get_adapter_info() -> AdapterInfo:
 ```
 
 See `adapters/git_status.py` for a working example.
+
+## JARVIS daemon IPC
+
+FRIDAY can compile prompts via an external JARVIS daemon. Install Windows named-pipe support with `pip install -e ".[win32]"`, or use the portable TCP mock for testing:
+
+```bash
+# Terminal 1 — mock daemon (TCP works without pywin32)
+friday-mock-daemon --tcp
+
+# Terminal 2 — point FRIDAY at it
+# friday_config.toml:
+#   [daemon]
+#   enabled = true
+#   pipe_address = "tcp://127.0.0.1:9876"
+friday "read ./README.md" --compile-only
+# → Compilation: JARVIS daemon (via IPC)
+```
+
+Wire protocol (ping / compile / shutdown), IR schema, and a minimal daemon example: [docs/DAEMON_PROTOCOL.md](./docs/DAEMON_PROTOCOL.md).
 
 ## Architecture
 

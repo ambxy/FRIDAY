@@ -1,15 +1,29 @@
 """Optional JARVIS daemon IPC client.
 
-Uses Windows named pipes or Unix domain sockets. Falls back cleanly when
-the daemon is unreachable so FRIDAY can run fully local.
+Transports (chosen by address shape):
+  - Windows named pipe:  \\\\.\\pipe\\jarvis   (requires pywin32)
+  - Unix domain socket:  /tmp/jarvis
+  - TCP loopback:        tcp://127.0.0.1:9876  (testing / no pywin32)
+
+Falls back cleanly when the daemon is unreachable so FRIDAY can run fully local.
 """
 from __future__ import annotations
 
 import json
-import os
 import socket
 import sys
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
+from urllib.parse import urlparse
+
+
+def parse_tcp_address(address: str) -> Optional[Tuple[str, int]]:
+    """Return (host, port) for tcp://host:port addresses, else None."""
+    if not address or not address.lower().startswith("tcp://"):
+        return None
+    parsed = urlparse(address)
+    if not parsed.hostname or parsed.port is None:
+        raise ValueError(f"invalid TCP daemon address: {address}")
+    return parsed.hostname, parsed.port
 
 
 class DaemonClient:
@@ -41,18 +55,18 @@ class DaemonClient:
 
     def _request(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         data = (json.dumps(payload) + "\n").encode("utf-8")
-
+        tcp = parse_tcp_address(self.address)
+        if tcp is not None:
+            return self._request_tcp(data, tcp[0], tcp[1])
         if sys.platform == "win32" and self.address.startswith(r"\\.\pipe"):
             return self._request_windows_pipe(data)
         return self._request_unix_socket(data)
 
     def _request_windows_pipe(self, data: bytes) -> Dict[str, Any]:
-        # Prefer pywin32 when available; otherwise treat as unreachable.
         try:
             import win32file  # type: ignore
-            import win32pipe  # type: ignore
         except ImportError as exc:
-            raise ConnectionError("win32 pipe support unavailable") from exc
+            raise ConnectionError("win32 pipe support unavailable; pip install friday-orchestrator[win32]") from exc
 
         handle = win32file.CreateFile(
             self.address,
@@ -65,30 +79,44 @@ class DaemonClient:
         )
         try:
             win32file.WriteFile(handle, data)
-            result, resp = win32file.ReadFile(handle, 65536)
-            _ = result
+            _result, resp = win32file.ReadFile(handle, 65536)
             return json.loads(resp.decode("utf-8"))
         finally:
             win32file.CloseHandle(handle)
 
     def _request_unix_socket(self, data: bytes) -> Dict[str, Any]:
+        if not hasattr(socket, "AF_UNIX"):
+            raise ConnectionError("AF_UNIX sockets unavailable on this Python build")
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         sock.settimeout(self.timeout)
         try:
             sock.connect(self.address)
             sock.sendall(data)
-            chunks = []
-            while True:
-                chunk = sock.recv(4096)
-                if not chunk:
-                    break
-                chunks.append(chunk)
-                if b"\n" in chunk:
-                    break
-            raw = b"".join(chunks).decode("utf-8").strip()
-            return json.loads(raw)
+            return self._recv_json(sock)
         finally:
             sock.close()
+
+    def _request_tcp(self, data: bytes, host: str, port: int) -> Dict[str, Any]:
+        sock = socket.create_connection((host, port), timeout=self.timeout)
+        try:
+            sock.settimeout(self.timeout)
+            sock.sendall(data)
+            return self._recv_json(sock)
+        finally:
+            sock.close()
+
+    @staticmethod
+    def _recv_json(sock: socket.socket) -> Dict[str, Any]:
+        chunks: list[bytes] = []
+        while True:
+            chunk = sock.recv(4096)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            if b"\n" in chunk:
+                break
+        raw = b"".join(chunks).decode("utf-8").strip()
+        return json.loads(raw)
 
 
 def try_daemon_compile(config, raw: str) -> Optional[Dict[str, Any]]:

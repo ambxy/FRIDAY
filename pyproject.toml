@@ -16,11 +16,13 @@ dependencies = []
 [project.optional-dependencies]
 cli = []
 memory = ["chromadb>=0.4.0"]
+win32 = ["pywin32>=306; platform_system=='Windows'"]
 dev = ["pytest>=7.0"]
-all = ["chromadb>=0.4.0", "pytest>=7.0"]
+all = ["chromadb>=0.4.0", "pytest>=7.0", "pywin32>=306; platform_system=='Windows'"]
 
 [project.scripts]
 friday = "friday.cli:main"
+friday-mock-daemon = "friday.mock_daemon:main"
 
 [tool.setuptools.packages.find]
 include = ["friday*"]
