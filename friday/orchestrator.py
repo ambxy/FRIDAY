@@ -12,6 +12,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from .adapters import AdapterRegistry, AdapterResult
 from .config import Config
+from .ipc import try_daemon_compile
 from .llm import LLM, LLMResponse
 from .memory import MemoryStore
 
@@ -125,7 +126,11 @@ class ExecutionResult:
 
 
 class FRIDAYOrchestrator:
-    """Compile → plan → execute → verify orchestration loop."""
+    """Compile → plan → execute → verify orchestration loop.
+
+    Supports optional JARVIS daemon integration via IPC (Windows named pipes
+    or Unix domain sockets). Falls back to local LLM if daemon is unavailable.
+    """
 
     def __init__(self, config: Optional[Config] = None, auto_approve: bool = False):
         self.config = config or Config()
@@ -135,21 +140,30 @@ class FRIDAYOrchestrator:
         self.auto_approve = auto_approve
         approval_cfg = self.config.get_approval_config()
         self.default_policy = approval_cfg.get("default_policy", "always")
+        self._daemon_used = False
+
+    @property
+    def daemon_used(self) -> bool:
+        """Check if JARVIS daemon was used for compilation in last run."""
+        return self._daemon_used
 
     def run(self, prompt: str, provider: Optional[str] = None,
             model: Optional[str] = None, execute: bool = True) -> ExecutionResult:
-        """Run a full FRIDAY cycle for a user prompt."""
+        """Run a full FRIDAY cycle for a user prompt.
+
+        Compilation order:
+        1. Try JARVIS daemon (if configured and running)
+        2. Try Ollama LLM (local-first default)
+        3. Fall back to heuristic IR when all else fails
+        """
         session_id = self.memory.start_session(goal=prompt, provider=provider, model=model)
         started = time.time()
 
         memory_hits = self.memory.search_memory(prompt, n_results=5)
         enriched = self._enrich_prompt(prompt, memory_hits)
 
-        llm_response = self.llm.compile_prompt(enriched, provider=provider, model=model)
-        ir = CompiledIR.from_llm_text(llm_response.text if llm_response.success else "")
-
-        if not llm_response.success and not ir.goal:
-            ir = self._heuristic_ir(prompt)
+        # Stage 1: Try JARVIS daemon first, then local LLM, then heuristic
+        ir, llm_response = self._compile_stage(enriched, provider, model)
 
         plan = self._plan(ir, prompt)
         step_results: List[AdapterResult] = []
@@ -214,6 +228,55 @@ class FRIDAYOrchestrator:
             step_verifications=step_verifications,
         )
 
+    def _compile_stage(self, prompt: str, provider: Optional[str] = None,
+                       model: Optional[str] = None) -> tuple:
+        """Stage 1 compilation with fallback chain.
+
+        Returns:
+            Tuple of (CompiledIR, LLMResponse)
+        """
+        # Try JARVIS daemon first (if configured)
+        daemon_cfg = self.config.get_daemon_config()
+        daemon_enabled = daemon_cfg.get("enabled", True)  # Default enabled
+        pipe_address = daemon_cfg.get("pipe_address")
+
+        if daemon_enabled and pipe_address:
+            daemon_result = try_daemon_compile(self.config, prompt)
+            if daemon_result:
+                self._daemon_used = True
+                text = daemon_result.get("ir", {})
+                if isinstance(text, dict):
+                    ir = CompiledIR.from_dict(text, raw_text=text)
+                else:
+                    ir = CompiledIR.from_dict({}, raw_text=str(text))
+                # Daemon doesn't provide LLM response, create a stub
+                llm_response = LLMResponse(
+                    text=str(text),
+                    provider="jarvis-daemon",
+                    model="daemon",
+                    success=True,
+                )
+                return ir, llm_response
+
+        # Try Ollama LLM (local-first default)
+        llm_response = self.llm.compile_prompt(prompt, provider=provider, model=model)
+        ir = CompiledIR.from_llm_text(llm_response.text if llm_response.success else "")
+
+        if llm_response.success and ir.goal:
+            return ir, llm_response
+
+        # Ultimate fallback: heuristic IR
+        ir = self._heuristic_ir(prompt)
+        error_msg = llm_response.error if not llm_response.success else None
+        llm_response = LLMResponse(
+            text="",
+            provider="heuristic",
+            model="",
+            success=False,
+            error=error_msg or "Used heuristic fallback",
+        )
+        return ir, llm_response
+
     def list_adapters(self) -> List[str]:
         return [f"{a.name}: {a.description}" for a in self.adapters.list()]
 
@@ -267,10 +330,11 @@ class FRIDAYOrchestrator:
         """Derive a verification check from the step and its result."""
         # For read_file: verify file exists and has content
         if step.adapter == "read_file" and result.success:
+            path = step.args.get("path", "")
             return StepVerification(
                 check_type="returncode",
                 pattern="0",
-                description=f"Read file verification: file {step.args.get('path', '')} read successfully",
+                description=f"Read file verification: {path}",
                 pass_criteria="pass",
             )
         # For write_file: verify returncode 0
@@ -278,7 +342,7 @@ class FRIDAYOrchestrator:
             return StepVerification(
                 check_type="returncode",
                 pattern="0",
-                description=f"Write file verification: returncode should be 0",
+                description="Write file verification: returncode should be 0",
                 pass_criteria="pass",
             )
         # For terminal/powershell: check returncode is 0

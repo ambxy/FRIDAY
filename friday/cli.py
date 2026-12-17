@@ -15,6 +15,18 @@ def _get_version():
     return __version__
 
 
+def _print_compilation_info(result) -> None:
+    """Print compilation provider info."""
+    if result.llm:
+        provider_label = result.llm.provider
+        if provider_label == "jarvis-daemon":
+            print(f"Compilation: JARVIS daemon (via IPC)")
+        elif provider_label == "heuristic":
+            print(f"Compilation: Heuristic fallback (no LLM available)")
+        else:
+            print(f"Compilation: {result.llm.provider} ({result.llm.model})")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="friday",
@@ -42,6 +54,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def print_result(result, as_json: bool = False) -> None:
+    _print_compilation_info(result)
     if as_json:
         payload = {
             "session_id": result.session_id,
