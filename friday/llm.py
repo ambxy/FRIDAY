@@ -72,6 +72,50 @@ class LLM:
             LLMProvider.OPENROUTER: self._call_openai_compatible,
         }
 
+    def chat(self, prompt: str, model: Optional[str] = None) -> LLMResponse:
+        """Chat conversationally with the LLM without task planning.
+
+        Args:
+            prompt: The chat prompt/reply.
+            model: Optional model name override.
+
+        Returns:
+            LLMResponse with the conversation text.
+        """
+        # Use conversational prompt instead of IR compilation
+        return self._call_provider(
+            self._resolve_provider(None),
+            prompt,
+            model,
+            chat_mode=True
+        )
+
+    def _call_provider(self, provider: LLMProvider, prompt: str,
+                       model: Optional[str] = None, chat_mode: bool = False) -> LLMResponse:
+        """Call a provider with the given prompt."""
+        providers_to_try = [provider] if chat_mode else [provider] + self._fallback_order(provider)
+
+        last_error = None
+        for prov in providers_to_try:
+            try:
+                fn = self._providers[prov]
+                prov_config = self._get_provider_config(prov)
+                result = fn(prompt, prov_config.get("model", model), prov_config, chat_mode=chat_mode)
+                if result.success:
+                    return result
+                last_error = result.error
+            except Exception as e:
+                last_error = str(e)
+                continue
+
+        return LLMResponse(
+            text="",
+            provider="none",
+            model="",
+            success=False,
+            error=f"All providers failed. Last error: {last_error}",
+        )
+
     def compile_prompt(self, raw: str, provider: Optional[str] = None,
                        model: Optional[str] = None) -> LLMResponse:
         """Compile a raw prompt into structured IR.
@@ -145,7 +189,7 @@ class LLM:
         prov_data = providers.get(provider.value, {})
         return prov_data
 
-    def _call_ollama(self, prompt: str, model: str, config: Dict[str, Any]) -> LLMResponse:
+    def _call_ollama(self, prompt: str, model: str, config: Dict[str, Any], chat_mode: bool = False) -> LLMResponse:
         """Call Ollama local model."""
         endpoint = config.get("endpoint", "http://localhost:11434")
         model = config.get("model", model)
@@ -153,12 +197,20 @@ class LLM:
 
         url = f"{endpoint}/api/generate"
 
-        payload = {
-            "model": model,
-            "prompt": self._build_system_prompt(prompt),
-            "stream": False,
-            "format": "json",
-        }
+        if chat_mode:
+            system_prompt = self._build_chat_prompt()
+            payload = {
+                "model": model,
+                "prompt": f"{system_prompt}\n\nUser: {prompt}\n\nAssistant:",
+                "stream": False,
+            }
+        else:
+            payload = {
+                "model": model,
+                "prompt": self._build_system_prompt(prompt),
+                "stream": False,
+                "format": "json",
+            }
 
         try:
             start = time.time()
@@ -203,7 +255,7 @@ class LLM:
             )
 
     def _call_openai_compatible(self, prompt: str, model: str,
-                                 config: Dict[str, Any]) -> LLMResponse:
+                                 config: Dict[str, Any], chat_mode: bool = False) -> LLMResponse:
         """Call OpenAI-compatible API (OpenAI or OpenRouter)."""
         endpoint = config.get("endpoint")
         api_key = config.get("api_key")
@@ -220,14 +272,25 @@ class LLM:
 
         url = f"{endpoint}/chat/completions"
 
-        payload = {
-            "model": model,
-            "messages": [
-                {"role": "system", "content": self._build_system_prompt(prompt)},
-            ],
-            "stream": False,
-            "response_format": {"type": "json_object"},
-        }
+        if chat_mode:
+            system_prompt = self._build_chat_prompt()
+            payload = {
+                "model": model,
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": prompt},
+                ],
+                "stream": False,
+            }
+        else:
+            payload = {
+                "model": model,
+                "messages": [
+                    {"role": "system", "content": self._build_system_prompt(prompt)},
+                ],
+                "stream": False,
+                "response_format": {"type": "json_object"},
+            }
 
         try:
             start = time.time()
@@ -282,3 +345,7 @@ Convert this user request into a JSON IR with these fields:
 Respond with ONLY valid JSON. No markdown, no explanation.
 
 User request: {raw_prompt}"""
+
+    def _build_chat_prompt(self) -> str:
+        """Build the conversational system prompt for chat mode."""
+        return """You are FRIDAY, a friendly and capable AI assistant. You talk naturally and conversationally. You are not a task planner — just reply helpfully and casually. Keep responses concise unless asked for more detail."""

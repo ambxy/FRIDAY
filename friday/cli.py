@@ -50,6 +50,8 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Continuous mode: read prompts from stdin")
     parser.add_argument("--continuous", action="store_true",
                         help="Alias for --daemon")
+    parser.add_argument("--chat", action="store_true",
+                        help="Chat mode: reply conversationally without task planning")
     return parser
 
 
@@ -172,6 +174,23 @@ def _print_verification(result, v: StepVerification) -> None:
 
 def run_once(orch: FRIDAYOrchestrator, prompt: str, args) -> int:
     lower = prompt.lower().strip()
+
+    # Chat mode: reply conversationally without task planning
+    if args.chat:
+        llm_response = orch.llm.chat(prompt)
+        if llm_response.success and llm_response.text:
+            # Handle Windows encoding issues
+            text = llm_response.text
+            try:
+                print(text)
+            except UnicodeEncodeError:
+                # Fallback: replace non-encodable characters
+                print(text.encode('ascii', 'replace').decode('ascii'))
+            return 0
+        else:
+            print(f"Chat error: {llm_response.error}", file=sys.stderr)
+            return 1
+
     if any(k in lower for k in ("list adapters", "available adapters", "show adapters")):
         adapters = orch.list_adapters()
         if args.json:
