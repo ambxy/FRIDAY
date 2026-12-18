@@ -21,6 +21,8 @@ class AdapterInfo:
     approval_required: bool
     description: str = ""
     schema: Optional[Dict[str, Any]] = None
+    shell: bool = False
+    platform: Optional[str] = None
 
 
 @dataclass
@@ -35,6 +37,11 @@ class AdapterResult:
     @property
     def success(self) -> bool:
         return self.returncode == 0
+
+    @property
+    def combined(self) -> str:
+        """stdout + stderr concatenated, for display."""
+        return (self.stdout or "") + (self.stderr or "")
 
 
 class AdapterRegistry:
@@ -53,34 +60,52 @@ class AdapterRegistry:
 
     def _register_core_adapters(self) -> None:
         """Register built-in core adapters."""
+        windows = sys.platform == "win32"
         core = [
             AdapterInfo(
                 name="read_file",
-                command_template="type {path}",
+                # Windows: `type` is a cmd builtin → needs shell. POSIX: `cat`.
+                command_template=(
+                    "cmd /c type \"{path}\"" if windows else "cat {path}"
+                ),
                 approval_required=False,
                 description="Read a file from the filesystem",
+                shell=windows,
+                platform="win32" if windows else "posix",
             ),
             AdapterInfo(
                 name="write_file",
-                command_template="echo {content} > {path}",
+                command_template=(
+                    "echo {content} > {path}"
+                    if windows
+                    else "printf '%s' {content} > {path}"
+                ),
                 approval_required=True,
                 description="Write content to a file",
+                shell=windows,
+                platform="win32" if windows else "posix",
             ),
             AdapterInfo(
                 name="terminal",
-                command_template="cmd /c {command}",
+                command_template=(
+                    "cmd /c {command}" if windows else "sh -c {command}"
+                ),
                 approval_required=True,
-                description="Run a command in cmd.exe",
+                description="Run a command in the system shell",
+                shell=windows,
             ),
             AdapterInfo(
                 name="powershell",
-                command_template="powershell -Command \"{command}\"",
+                command_template="powershell -NoProfile -Command \"{command}\"",
                 approval_required=True,
                 description="Run a PowerShell script",
+                platform="win32",
             ),
         ]
 
         for adapter in core:
+            if adapter.platform and adapter.platform != sys.platform:
+                continue
             self._adapters[adapter.name] = adapter
 
     def _discover_plugin_adapters(self) -> None:
@@ -176,14 +201,34 @@ class AdapterRegistry:
                 return None
 
         try:
-            # Use shlex.split for proper command parsing
-            cmd_parts = shlex.split(command)
-            result = subprocess.run(
-                cmd_parts,
-                capture_output=True,
-                text=True,
-                timeout=300,
+            # On Windows, some adapters need shell=True for built-ins (type, echo).
+            # On POSIX, we use shell=True for cat, but prefer direct execution when
+            # the command doesn't need shell features.
+            use_shell = adapter.shell or (
+                sys.platform == "win32"
+                and not any(
+                    c in command
+                    for c in ["|", ">", "<", "&", ";", "$(", "`"]
+                )
             )
+
+            # When shell=True, pass command as string; otherwise use list
+            if use_shell:
+                result = subprocess.run(
+                    command,
+                    shell=True,
+                    capture_output=True,
+                    text=True,
+                    timeout=300,
+                )
+            else:
+                cmd_parts = shlex.split(command)
+                result = subprocess.run(
+                    cmd_parts,
+                    capture_output=True,
+                    text=True,
+                    timeout=300,
+                )
             return AdapterResult(
                 stdout=result.stdout,
                 stderr=result.stderr,
